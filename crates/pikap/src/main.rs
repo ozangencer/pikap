@@ -13,6 +13,7 @@ mod ui;
 mod ytmusic;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -23,11 +24,28 @@ use app::{App, Flow, Live};
 use gallery::{CellPx, Gallery};
 use i18n::{Lang, Strings};
 use kitty::Kitty;
+use log::plog;
 use spotify::{api::Api, auth, config, meta, worker};
 use theme::Mode;
 
 /// ~20 fps keeps the equalizer smooth; ratatui only redraws cells that changed.
 const FRAME: Duration = Duration::from_millis(50);
+
+/// Set by SIGTERM, SIGHUP or SIGINT: pikap closes as if `q` was pressed.
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Ordering::Relaxed);
+}
+
+/// A closed terminal or a `kill` would otherwise leave YouTube Music's mpv playing.
+fn quit_on_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+        unsafe { libc::signal(sig, handler) };
+    }
+}
 
 const USAGE: &str =
     "pikap [auth [spotify|ytmusic] [--force]] [--backend spotify|ytmusic] [--lang tr|en] [--theme auto|dark|light] [--demo] [--check-terminal] [--version]
@@ -323,11 +341,26 @@ where
 /// `graphics` is false in terminals without kitty graphics, which would print the
 /// image data as text: nothing is sent to them and titles stay text.
 fn run(terminal: &mut DefaultTerminal, mut app: App, graphics: bool) -> Result<()> {
+    quit_on_signals();
+    let result = frames(terminal, &mut app, graphics);
+    // YouTube Music plays through mpv: closing pikap stops it, even when the terminal
+    // went away under it and drawing failed.
+    for done in app.shutdown() {
+        let _ = done.recv_timeout(Duration::from_secs(1));
+    }
+    result
+}
+
+fn frames(terminal: &mut DefaultTerminal, app: &mut App, graphics: bool) -> Result<()> {
     let mut gallery = Gallery::new(None);
     let mut kitty = Kitty::default();
     let mut last_size = None;
 
     loop {
+        if SIGNALLED.load(Ordering::Relaxed) {
+            plog!("signal: closing");
+            return Ok(());
+        }
         app.pump();
         app.tick();
         let size = terminal.size()?;
@@ -349,7 +382,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, graphics: bool) -> Result<(
         let cell = CellPx::detect();
         let title_as_image = graphics && gallery.has_title_font();
         let mut slots = None;
-        terminal.draw(|f| slots = Some(ui::render(f, &app, cell, title_as_image)))?;
+        terminal.draw(|f| slots = Some(ui::render(f, app, cell, title_as_image)))?;
         if let Some(slots) = slots.filter(|_| graphics) {
             let images = gallery.graphics(&slots, cell, &title, app.p());
             kitty.sync(terminal.backend_mut(), &images)?;
@@ -358,13 +391,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, graphics: bool) -> Result<(
         if event::poll(FRAME)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => match app.on_key(key) {
-                    Flow::Quit => {
-                        // YouTube Music plays through mpv: closing pikap stops it.
-                        for done in app.shutdown() {
-                            let _ = done.recv_timeout(Duration::from_secs(1));
-                        }
-                        break;
-                    }
+                    Flow::Quit => break,
                     Flow::Redraw => {
                         kitty.reset(terminal.backend_mut())?;
                         terminal.clear()?;
