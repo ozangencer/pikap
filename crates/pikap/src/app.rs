@@ -109,7 +109,7 @@ pub struct App {
     /// Context the playback came from, if it is one a track offset can point into.
     context: Option<String>,
     /// Context URI of any kind, to match the loaded context list.
-    playing_context: Option<String>,
+    playing_context: Option<crate::backend::PlayContext>,
     /// What to play when Spotify has no session to resume: (context, track).
     resume_fallback: Option<(Option<String>, String)>,
     position: Duration,
@@ -391,7 +391,7 @@ impl App {
         }
         self.last_tick = Instant::now();
         let context = playback.context.filter(|c| !c.uri.is_empty());
-        self.playing_context = context.as_ref().map(|c| c.uri.clone());
+        self.playing_context = context.clone();
         // Artist contexts reject a track offset; everything else is worth trying.
         self.context = context.filter(|c| c.kind != "artist").map(|c| c.uri);
         let Some(now) = playback.now else {
@@ -488,7 +488,7 @@ impl App {
     /// The loaded list of the context playback runs from, if it matches.
     pub fn context_list(&self) -> Option<&ListPage> {
         let list = self.model.context_list.as_deref()?;
-        (Some(&list.uri) == self.playing_context.as_ref()).then_some(list)
+        (Some(&list.uri) == self.playing_context.as_ref().map(|c| &c.uri)).then_some(list)
     }
 
     /// The main list: the whole playing context when known, so earlier tracks stay put,
@@ -920,6 +920,32 @@ mod tests {
         );
         app.on_key(key(KeyCode::Backspace));
         assert_eq!(app.page, Page::Library, "⌫ goes back where we came from");
+    }
+
+    #[test]
+    fn back_from_home_follows_the_crumb_to_the_playing_list() {
+        let mut app = library_app();
+        app.apply(playing("c"));
+        let tracks = ["a", "b", "c"].map(|u| item(u).info()).to_vec();
+        app.apply(Update::Context(std::sync::Arc::new(ListPage {
+            uri: "spotify:playlist:p".into(),
+            name: "Happier Than Ever".into(),
+            tracks,
+        })));
+        assert_eq!(app.page, Page::Home);
+        app.on_key(key(KeyCode::Backspace));
+        let open = app.library.open.as_ref().expect("the playing list is open");
+        assert_eq!(app.page, Page::Library);
+        assert!(app.library.in_list);
+        assert_eq!(open.entry.uri, "spotify:playlist:p");
+        assert_eq!(open.entry.title, "Happier Than Ever");
+        assert_eq!(
+            open.page.as_ref().map(|p| p.tracks.len()),
+            Some(3),
+            "no reload"
+        );
+        app.on_key(key(KeyCode::Backspace));
+        assert!(!app.library.in_list, "then the library's own list");
     }
 
     #[test]

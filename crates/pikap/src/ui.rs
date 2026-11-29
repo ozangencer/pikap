@@ -659,6 +659,16 @@ fn tab_body(f: &mut Frame, app: &App, list: Rect, slots: &mut Slots) -> u16 {
     if app.tab == 1 {
         return lyrics_view(f, app, list, slots);
     }
+    // A music video links no album: nothing will arrive to replace "loading".
+    if app.tab == 3
+        && app
+            .model
+            .now
+            .as_ref()
+            .is_some_and(|n| n.album_uri.is_none())
+    {
+        return note(f, app.s.no_album);
+    }
 
     let title = match app.tab {
         2 => app

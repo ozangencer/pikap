@@ -111,6 +111,7 @@ pub struct Strings {
     pub loading: &'static str,
     pub meta_missing: &'static str,
     pub no_lyrics: &'static str,
+    pub no_album: &'static str,
     pub lyrics_unsynced: &'static str,
     pub track_count: fn(usize) -> String,
     pub artist_top: fn(&str) -> String,
@@ -311,6 +312,7 @@ pub static TR: Strings = Strings {
     loading: "yükleniyor…",
     meta_missing: "Bu sekme librespot girişi istiyor: pikap auth",
     no_lyrics: "Bu parçanın sözleri yok.",
+    no_album: "Bu parça bir albümde değil (çoğu zaman bir klip).",
     lyrics_unsynced: "zamanlanmamış sözler",
     track_count: |n| format!("{n} parça"),
     artist_top: |name| format!("{name} · en çok dinlenenler"),
@@ -591,6 +593,7 @@ pub static EN: Strings = Strings {
     loading: "loading…",
     meta_missing: "This tab needs the librespot sign-in: pikap auth",
     no_lyrics: "No lyrics for this track.",
+    no_album: "This track is not on an album (often a music video).",
     lyrics_unsynced: "unsynced lyrics",
     track_count: |n| {
         if n == 1 {

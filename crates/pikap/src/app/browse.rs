@@ -205,11 +205,13 @@ impl App {
             Page::Search if self.search.open.is_some() => {
                 self.search.open = self.search.trail.pop();
             }
-            // Home with nowhere to go back to: back to choosing a list.
+            // Home with nowhere to go back to: one crumb up, to the playing list in the
+            // library (`library › <list>`), or to choosing a list.
             Page::Home if self.history.is_empty() => {
                 self.goto(Page::Library);
                 self.history.clear();
                 self.library.in_list = false;
+                self.open_context_in_library();
             }
             _ => {
                 self.page = self.history.pop().unwrap_or(Page::Home);
@@ -254,6 +256,43 @@ impl App {
             self.library.offset.set(None);
         } else {
             self.notice = Some(self.s.no_made_for_you.to_owned());
+        }
+    }
+
+    /// The list playback runs from, opened in the library with its row selected.
+    fn open_context_in_library(&mut self) {
+        if self.context_list().is_none() {
+            return;
+        }
+        let Some(list) = self.model.context_list.clone() else {
+            return;
+        };
+        let Some(kind) = self
+            .playing_context
+            .as_ref()
+            .and_then(|c| Kind::from_context(&c.kind))
+        else {
+            return;
+        };
+        let rows = self.library_rows();
+        let entry = match rows.iter().position(|e| e.uri == list.uri) {
+            Some(i) => {
+                self.library.selected = i;
+                self.library.offset.set(None);
+                rows[i].clone()
+            }
+            None => Entry::new(
+                kind,
+                list.uri.clone(),
+                self.context_title().unwrap_or_default(),
+            ),
+        };
+        self.open_in_library(entry);
+        // The tracks are already here: no "loading" while the list is asked again.
+        if let Some(open) = self.library.open.as_mut().filter(|o| o.page.is_none())
+            && kind != Kind::Artist
+        {
+            open.page = Some(list);
         }
     }
 

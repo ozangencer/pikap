@@ -32,7 +32,7 @@ pub(super) struct Side {
     home_trail: Vec<Opened>,
     upcoming: Vec<Track>,
     context: Option<String>,
-    playing_context: Option<String>,
+    playing_context: Option<crate::backend::PlayContext>,
     resume_fallback: Option<(Option<String>, String)>,
     position: Duration,
     last_tick: Instant,
