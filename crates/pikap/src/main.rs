@@ -14,7 +14,7 @@ mod ytmusic;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use ratatui::DefaultTerminal;
@@ -221,6 +221,7 @@ fn main() -> Result<()> {
 
     let mut terminal = ratatui::init();
     let mode = args.theme.unwrap_or_else(Mode::detect);
+    let watch = args.theme.is_none().then(|| theme::Watch::new(mode));
     let graphics = term::graphics_enabled();
     let demo = live.is_none();
     let mut app = App::new(lang, mode, model, live);
@@ -233,7 +234,7 @@ fn main() -> Result<()> {
     if !graphics {
         app.notice = Some(s.no_graphics.to_owned());
     }
-    let result = run(&mut terminal, app, graphics);
+    let result = run(&mut terminal, app, graphics, watch);
     let _ = kitty::delete_all(terminal.backend_mut());
     ratatui::restore();
     result
@@ -340,9 +341,15 @@ where
 
 /// `graphics` is false in terminals without kitty graphics, which would print the
 /// image data as text: nothing is sent to them and titles stay text.
-fn run(terminal: &mut DefaultTerminal, mut app: App, graphics: bool) -> Result<()> {
+/// `watch` follows the terminal's background; `None` when the theme was set by hand.
+fn run(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    graphics: bool,
+    watch: Option<theme::Watch>,
+) -> Result<()> {
     quit_on_signals();
-    let result = frames(terminal, &mut app, graphics);
+    let result = frames(terminal, &mut app, graphics, watch);
     // YouTube Music plays through mpv: closing pikap stops it, even when the terminal
     // went away under it and drawing failed.
     for done in app.shutdown() {
@@ -351,10 +358,16 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, graphics: bool) -> Result<(
     result
 }
 
-fn frames(terminal: &mut DefaultTerminal, app: &mut App, graphics: bool) -> Result<()> {
+fn frames(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    graphics: bool,
+    mut watch: Option<theme::Watch>,
+) -> Result<()> {
     let mut gallery = Gallery::new(None);
     let mut kitty = Kitty::default();
     let mut last_size = None;
+    let mut last_key = Instant::now();
 
     loop {
         if SIGNALLED.load(Ordering::Relaxed) {
@@ -363,6 +376,10 @@ fn frames(terminal: &mut DefaultTerminal, app: &mut App, graphics: bool) -> Resu
         }
         app.pump();
         app.tick();
+        if let Some(mode) = watch.as_mut().and_then(|w| w.check(last_key)) {
+            plog!("theme: terminal is now {mode:?}");
+            app.mode = mode;
+        }
         let size = terminal.size()?;
         if last_size != Some(size) {
             kitty.invalidate();
@@ -389,7 +406,11 @@ fn frames(terminal: &mut DefaultTerminal, app: &mut App, graphics: bool) -> Resu
         }
 
         if event::poll(FRAME)? {
-            match event::read()? {
+            let event = event::read()?;
+            if matches!(event, Event::Key(_)) {
+                last_key = Instant::now();
+            }
+            match event {
                 Event::Key(key) if key.kind == KeyEventKind::Press => match app.on_key(key) {
                     Flow::Quit => break,
                     Flow::Redraw => {

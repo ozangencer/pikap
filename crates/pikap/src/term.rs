@@ -1,5 +1,6 @@
-//! Questions to the terminal, asked once at startup while it is in raw mode: its
-//! background colour (for the theme) and whether it shows kitty graphics.
+//! Questions to the terminal, asked in raw mode while crossterm is not reading: its
+//! background colour (for the theme, at startup and again while running) and whether
+//! it shows kitty graphics (at startup).
 //!
 //! Each query is followed by a primary device attributes request (`CSI c`), which
 //! every terminal answers, so a terminal that ignores the query is recognised at once

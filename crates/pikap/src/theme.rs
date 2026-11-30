@@ -34,7 +34,7 @@ impl Mode {
     }
 
     /// Asks the terminal for its background (OSC 11) and falls back to the macOS
-    /// appearance. Must run in raw mode, before the event reader starts.
+    /// appearance. Must run in raw mode, outside crossterm's `poll`/`read`.
     pub fn detect() -> Self {
         if let Some(luma) = query_background_luma() {
             return if luma > 0.5 { Self::Light } else { Self::Dark };
@@ -44,6 +44,47 @@ impl Mode {
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark");
         if dark { Self::Dark } else { Self::Light }
+    }
+}
+
+/// Follows the terminal's background while pikap runs, so the palette changes with the
+/// terminal's night mode instead of only at startup.
+///
+/// Terminals can announce theme changes themselves (DEC mode 2031), but crossterm does
+/// not parse that report and swallows the keys typed after it, so pikap asks again
+/// instead. Asking reads stdin directly, between frames, so it waits for a pause in
+/// typing rather than take a keystroke for part of the reply.
+pub struct Watch {
+    /// The mode the terminal had at the last look. Only a change from it switches the
+    /// palette, so a `T` toggle holds until the terminal itself changes.
+    seen: Mode,
+    next: std::time::Instant,
+}
+
+impl Watch {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub fn new(seen: Mode) -> Self {
+        Self {
+            seen,
+            next: std::time::Instant::now() + Self::EVERY,
+        }
+    }
+
+    /// The terminal's new mode, when it changed since the last look. `last_key` is when
+    /// the last key arrived.
+    pub fn check(&mut self, last_key: std::time::Instant) -> Option<Mode> {
+        let now = std::time::Instant::now();
+        if now < self.next || now.duration_since(last_key) < Self::QUIET {
+            return None;
+        }
+        self.next = now + Self::EVERY;
+        let mode = Mode::detect();
+        (mode != self.seen).then(|| {
+            self.seen = mode;
+            mode
+        })
     }
 }
 

@@ -158,7 +158,8 @@ play picks up at that second.
 | `q` | quit |
 
 `pikap --demo` shows a sample screen without any service; `--lang en|tr` and
-`--theme dark|light` override the detected ones.
+`--theme dark|light` override the detected ones. Without `--theme`, the theme follows
+the terminal's background, so it changes with the terminal's night mode.
 
 ## Notes
 
