@@ -368,6 +368,7 @@ fn frames(
     let mut kitty = Kitty::default();
     let mut last_size = None;
     let mut last_key = Instant::now();
+    let input = InputWatch::new();
 
     loop {
         if SIGNALLED.load(Ordering::Relaxed) {
@@ -405,14 +406,24 @@ fn frames(
             kitty.sync(terminal.backend_mut(), &images)?;
         }
 
-        if event::poll(FRAME)? {
+        match input.wait(FRAME) {
+            Input::Gone => {
+                plog!("terminal: gone, closing");
+                return Ok(());
+            }
+            Input::Idle => continue,
+            Input::Ready => {}
+        }
+        // Everything crossterm already holds is handled in this frame, so a burst of
+        // keys read at once is not left waiting for the next keypress.
+        while event::poll(Duration::ZERO)? {
             let event = event::read()?;
             if matches!(event, Event::Key(_)) {
                 last_key = Instant::now();
             }
             match event {
                 Event::Key(key) if key.kind == KeyEventKind::Press => match app.on_key(key) {
-                    Flow::Quit => break,
+                    Flow::Quit => return Ok(()),
                     Flow::Redraw => {
                         kitty.reset(terminal.backend_mut())?;
                         terminal.clear()?;
@@ -424,5 +435,64 @@ fn frames(
             }
         }
     }
-    Ok(())
+}
+
+/// What one frame's wait for a key ended with.
+enum Input {
+    Ready,
+    Idle,
+    /// The terminal closed under pikap: its tab or window went away.
+    Gone,
+}
+
+/// Waits for keys on stdin itself instead of in crossterm. crossterm's read loop
+/// stops only on `WouldBlock`, and a hung-up or revoked terminal answers every read
+/// with EOF or EIO, so once the tab closed it spun at full CPU forever and never got
+/// back to the loop that would have seen SIGHUP. crossterm now reads only when there
+/// is input on a terminal that is still there.
+struct InputWatch {
+    /// False when stdin is not a terminal: crossterm reads `/dev/tty` then, which
+    /// macOS cannot poll, so the wait is left to crossterm as before.
+    stdin_is_tty: bool,
+}
+
+impl InputWatch {
+    fn new() -> Self {
+        // SAFETY: isatty only inspects the descriptor.
+        let stdin_is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+        Self { stdin_is_tty }
+    }
+
+    fn wait(&self, timeout: Duration) -> Input {
+        if !self.stdin_is_tty {
+            return match event::poll(timeout) {
+                Ok(true) => Input::Ready,
+                Ok(false) => Input::Idle,
+                Err(_) => Input::Gone,
+            };
+        }
+        let mut pfd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `pfd` is a valid pollfd for the duration of the call.
+        let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if ready < 0 {
+            // EINTR from a signal; the loop checks SIGNALLED next.
+            return Input::Idle;
+        }
+        // SAFETY: isatty only inspects the descriptor.
+        let revoked = unsafe { libc::isatty(libc::STDIN_FILENO) } != 1;
+        let hung_up = pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
+        if revoked || hung_up {
+            plog!("terminal: revents {:#x}, revoked {revoked}", pfd.revents);
+            Input::Gone
+        } else if ready == 0 {
+            Input::Idle
+        } else {
+            Input::Ready
+        }
+    }
 }
